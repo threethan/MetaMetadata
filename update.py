@@ -537,7 +537,12 @@ def fetch_and_store_sidequest(sidequest_data = None) -> SideQuestResult:
         app_id = str(app["apps_id"])
         app_name = app["name"]
         package_name = app["packagename"]
-        
+
+        # SideQuest lists some apps without a package name, which can't be stored or matched
+        if not isinstance(package_name, str) or not package_name:
+            logging.debug(f"Skipping SideQuest app {app_id} ({app_name}) without a package name")
+            continue
+
         dump_json(SIDEQUEST_TEMPLATE.format(package_name), app)
         
         labrador_url = app.get("labrador_url")
