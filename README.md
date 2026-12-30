@@ -5,7 +5,7 @@ Includes names, banners, and icons which may be useful to app launchers.
 
 Updates daily.
 
-*Special thanks to [Ellie](https://github.com/basti564/) for the original icon scraper, and to [OculusDB](https://oculusdb.rui2015.me/) for some data.*
+*Special thanks to [Ellie :3](https://github.com/ptrpaws) for the original icon scraper, and to [OculusDB](https://oculusdb.rui2015.me/) for some data.*
 
 ## Data Formats
 - `data/oculus` contains raw data for all Meta Quest Store apps
