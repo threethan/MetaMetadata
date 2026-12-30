@@ -174,20 +174,23 @@ def fetch_oculusdb_oculus_app_ids() -> AppList:
         return []
 
 
-    odb_apps = [
-        App(
-            appName=app.get("appName", ""),
-            packageName=app.get("packageName", ""),
-            id=app.get("id", ""),
-        )
-        for app in data
-        if app.get("packageName") and "rift" not in app.get("packageName")
-    ]
+    odb_apps = []
+    for app in data if isinstance(data, list) else []:
+        if not isinstance(app, dict):
+            continue
+        package_name = app.get("packageName")
+        if not package_name or "rift" in package_name:
+            continue
+        odb_apps.append(App(
+            appName=app.get("appName") or "",
+            packageName=package_name,
+            id=app.get("id") or "",
+        ))
 
     # Save mirror of odb_data; can be used in case of outages
-    for app in data:
-        if app.get("packageName"):
-            dump_json(OCULUSDB_TEMPLATE.format(app.get("packageName")), app)
+    for app in data if isinstance(data, list) else []:
+        if isinstance(app, dict) and app.get("packageName"):
+            dump_json(OCULUSDB_TEMPLATE.format(app["packageName"]), app)
 
     logging.info(f"Fetched {len(odb_apps)} apps from OculusDB.")
 
@@ -233,18 +236,35 @@ def fetch_oculus_section_items(section_id: str, section_cursor: str = "0", page_
         logging.error(f"Failed to fetch data from Oculus section. All attempts failed.")
         return []
         
-    apps = response_data.get("data", {}).get("node", {}).get("all_items", {}).get("edges", [])
+    if not isinstance(response_data, dict):
+        logging.error(f"Failed to fetch Oculus Store apps from {section_id} ({section_cursor})")
+        return []
+    data = response_data.get("data") or {}
+    if not isinstance(data, dict):
+        return []
+    node = data.get("node") or {}
+    all_items = node.get("all_items") or {}
+    apps = all_items.get("edges") or []
     if not apps:
         logging.error(f"Failed to fetch Oculus Store apps from {section_id} ({section_cursor})")
         return []
     
-    meta_store_data_by_id = [{app["node"]["id"] : app} for app in apps]
+    meta_store_data_by_id = []
+    for app in apps:
+        if not isinstance(app, dict):
+            continue
+        app_node = app.get("node") or {}
+        app_id = app_node.get("id")
+        if app_id:
+            meta_store_data_by_id.append({app_id: app})
         
-    page_info = response_data.get('data', {}).get('node', {}).get( 'all_items', {}).get('page_info', {})
+    page_info = all_items.get("page_info") or {}
 
-    if page_info["has_next_page"]:
+    if page_info.get("has_next_page"):
         logging.info(f"Fetching next Oculus Store page ({page_num} from section {OCULUS_SECTION_IDS.index(section_id)})...")
-        meta_store_data_by_id.extend(fetch_oculus_section_items(section_id, page_info["end_cursor"], page_num=page_num+1))
+        end_cursor = page_info.get("end_cursor")
+        if end_cursor:
+            meta_store_data_by_id.extend(fetch_oculus_section_items(section_id, end_cursor, page_num=page_num+1))
 
     return meta_store_data_by_id
 
@@ -310,7 +330,9 @@ def fetch_and_store_oculus_app_info_by_id(oculus_app_id: str) -> App | None:
     if store_format_data is None:
         logging.error(f"Failed to fetch store format data from for oculus id {oculus_app_id}. All attempts failed.")
 
-    store_node = (store_format_data or {}).get("data", {}).get("node")
+    store_format_data_root = store_format_data if isinstance(store_format_data, dict) else {}
+    store_data = store_format_data_root.get("data") or {}
+    store_node = store_data.get("node") if isinstance(store_data, dict) else None
     if store_node is None:
         logging.debug(f"{oculus_app_id} returned invalid, empty data")
         return None
@@ -341,20 +363,31 @@ def fetch_and_store_oculus_app_info_by_id(oculus_app_id: str) -> App | None:
         logging.error(f"Failed to fetch  app details data from for oculus id {oculus_app_id}. All attempts failed.")
         return
 
-    app_details_node = (app_details_data or {}).get("data", {}).get("node")
-    release_channels = (app_details_node or {}).get("release_channels", {}).get("nodes", [])
+    app_details_data_root = app_details_data if isinstance(app_details_data, dict) else {}
+    app_details_data_root = app_details_data_root.get("data") or {}
+    app_details_node = app_details_data_root.get("node") if isinstance(app_details_data_root, dict) else None
+    if not isinstance(app_details_node, dict):
+        app_details_node = {}
+    release_channels_root = (app_details_node or {}).get("release_channels") or {}
+    release_channels = release_channels_root.get("nodes", []) if isinstance(release_channels_root, dict) else []
     if not release_channels:
         logging.debug(f"{oculus_app_id} returned no release channels")
         return None
-    latest_supported_binary = release_channels[0].get("latest_supported_binary")
+    latest_supported_binary = release_channels[0].get("latest_supported_binary") if isinstance(release_channels[0], dict) else None
+    if not isinstance(latest_supported_binary, dict):
+        latest_supported_binary = None
         
     if latest_supported_binary is not None:
+        version_code = latest_supported_binary.get("version_code")
+        if version_code is None:
+            logging.debug(f"{oculus_app_id} returned a binary without a version code")
+            return None
         app_binary_info_variables = {
             "params": {
                 "app_params": [
                     {
                         "app_id": oculus_app_id,
-                        "version_code": latest_supported_binary['version_code']
+                        "version_code": version_code
                     }
                 ]
             }
@@ -410,8 +443,13 @@ def fetch_and_store_oculus_app_info_by_id(oculus_app_id: str) -> App | None:
         if oculus_app_id in OCULUS_SPECIAL_PACKAGE_NAMES:
             package_name = OCULUS_SPECIAL_PACKAGE_NAMES[oculus_app_id]
         else:
-            binary_info = (app_binary_info_data or {}).get("data", {}).get("app_binary_info", {}).get("info", [])
-            binary = binary_info[0].get("binary") if binary_info else None
+            app_binary_info_data_root = app_binary_info_data if isinstance(app_binary_info_data, dict) else {}
+            app_binary_info_data_root = app_binary_info_data_root.get("data") or {}
+            app_binary_info = app_binary_info_data_root.get("app_binary_info") or {}
+            binary_info = app_binary_info.get("info", []) if isinstance(app_binary_info, dict) else []
+            if not isinstance(binary_info, list):
+                binary_info = []
+            binary = binary_info[0].get("binary") if binary_info and isinstance(binary_info[0], dict) else None
             package_name = (binary or {}).get("package_name")
             if not package_name:
                 logging.debug(f"{oculus_app_id} returned no Android package binary")
@@ -419,28 +457,33 @@ def fetch_and_store_oculus_app_info_by_id(oculus_app_id: str) -> App | None:
     else:
         return
     
-    public_data = oculus_public_info_by_id.get(oculus_app_id, {}).get("node", {})
+    public_entry = oculus_public_info_by_id.get(oculus_app_id) or {}
+    public_data = public_entry.get("node") or {} if isinstance(public_entry, dict) else {}
     dump_json(OCULUS_TEMPLATE.format(package_name), store_format_data)
     
     if public_data != {}:
         dump_json(OCULUS_PUBLIC_TEMPLATE.format(package_name), public_data)
     
-    app_name = store_format_data["data"]["node"]["display_name"] if "display_name" in store_format_data["data"]["node"] else package_name
+    store_format_data_root = store_format_data if isinstance(store_format_data, dict) else {}
+    store_data = store_format_data_root.get("data") or {}
+    store_node = store_data.get("node") or {} if isinstance(store_data, dict) else {}
+    app_name = store_node.get("display_name") or package_name
 
-    if "display_name" in public_data:
+    if public_data.get("display_name"):
         app_name = public_data["display_name"]
 
 
     common_format_data = {"name":app_name,
-                        "version":latest_supported_binary['version'],
-                        "versioncode":latest_supported_binary['version_code']}
+                        "version":latest_supported_binary.get("version"),
+                        "versioncode":latest_supported_binary.get("version_code")}
     
     if "category_name" in public_data:
         common_format_data["category"] = public_data["category_name"]
         
-    if "genre_names" in public_data and len(public_data["genre_names"]) > 0:
-        common_format_data["genre"] = public_data["genre_names"][0]
-        common_format_data["genres"] = ",".join(public_data["genre_names"])
+    genre_names = public_data.get("genre_names")
+    if isinstance(genre_names, list) and genre_names:
+        common_format_data["genre"] = genre_names[0]
+        common_format_data["genres"] = ",".join(genre_names)
     
     translations = []
     try:
@@ -453,8 +496,11 @@ def fetch_and_store_oculus_app_info_by_id(oculus_app_id: str) -> App | None:
         pass
     
     for translation in translations:
-        if translation["locale"] == "en_US": # Only english has images
-            for image in translation["images"]["nodes"]:
+        if isinstance(translation, dict) and translation.get("locale") == "en_US": # Only english has images
+            images = (translation.get("images") or {}).get("nodes") or []
+            for image in images:
+                if not isinstance(image, dict):
+                    continue
                 image_type = image["image_type"]
                 if image_type not in IMAGE_MAPPINGS_OCULUS:
                     continue
@@ -462,8 +508,9 @@ def fetch_and_store_oculus_app_info_by_id(oculus_app_id: str) -> App | None:
                 common_format_data[IMAGE_MAPPINGS_OCULUS[image_type]] = image["uri"]
 
     for k, v in IMAGE_MAPPINGS_OCULUS_PUBLIC.items():
-        if k in public_data:
-            common_format_data[v] = public_data[k]["uri"]
+        image = public_data.get(k)
+        if isinstance(image, dict) and image.get("uri"):
+            common_format_data[v] = image["uri"]
                     
     logging.debug(f"Finished {package_name}")
     dump_json(COMMON_TEMPLATE.format(package_name), common_format_data)
@@ -514,10 +561,10 @@ def fetch_sidequest_basic_data():
         if data is None:
             logging.error(f"Failed to fetch data from SideQuest page. All attempts failed.")
 
-        if data is None or not data["data"]:
+        if data is None or not isinstance(data, dict) or not data.get("data"):
             break
 
-        app_data_list.extend(data["data"])
+        app_data_list.extend(data.get("data") or [])
         page += 1
 
     logging.info(f"Fetched {len(app_data_list)}")
@@ -534,26 +581,37 @@ def fetch_and_store_sidequest(sidequest_data = None) -> SideQuestResult:
     sidequest_apps : AppList = []
     oculus_apps_ids = []
     for app in sidequest_data:
-        app_id = str(app["apps_id"])
-        app_name = app["name"]
-        package_name = app["packagename"]
+        if not isinstance(app, dict):
+            continue
+        app_id = str(app.get("apps_id") or "")
+        app_name = app.get("name") or ""
+        package_name = app.get("packagename")
+        if not package_name:
+            # Many sidequest apps without package names are expected - its just Quest Store app listings
+            # logging.warning(f"Skipping SideQuest app {app_id or '<unknown>'}: missing package name")
+            continue
         
         dump_json(SIDEQUEST_TEMPLATE.format(package_name), app)
         
         labrador_url = app.get("labrador_url")
+        oculus_app_id = None
         if (package_name.startswith("com.autogen.")
                 and isinstance(labrador_url, str)
                 and labrador_url.startswith("https://www.oculus.com/experiences/quest/")):
-            oculus_app_id = re.search(r'/quest/(\d+)', labrador_url).group(1)
+            match = re.search(r'/quest/(\d+)', labrador_url)
+            if match:
+                oculus_app_id = match.group(1)
+        if oculus_app_id:
             oculus_apps_ids.append(oculus_app_id)
         else:
             # Common format data
-            common_format_data = {"name":app_name, "versioncode":app['versioncode']}
+            common_format_data = {"name":app_name or package_name, "versioncode":app.get("versioncode")}
             for key, val in IMAGE_MAPPINGS_SIDEQUEST.items():
-                common_format_data[val] = app[key]
+                if app.get(key):
+                    common_format_data[val] = app[key]
             dump_json(COMMON_TEMPLATE.format(package_name), common_format_data)
             
-            new_app = App(appName=app_name, packageName=package_name, id=app_id)
+            new_app = App(appName=app_name or package_name, packageName=package_name, id=app_id)
             sidequest_apps.append(new_app)
             
     logging.info(f"SideQuest had {len(oculus_apps_ids)} oculus apps, {len(sidequest_apps)} of its own.")
@@ -595,7 +653,8 @@ if __name__ == "__main__":
     
     oculus_public_info_by_id = {}
     for entry in oculus_public_info:
-        oculus_public_info_by_id.update(entry)
+        if isinstance(entry, dict):
+            oculus_public_info_by_id.update(entry)
     
     logging.info("Loading known app list...")
     existing_oculus_apps = load_applist(KNOWN_OCULUS_APPS)
